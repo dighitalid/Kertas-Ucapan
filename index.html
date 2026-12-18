@@ -417,11 +417,35 @@ Object.assign(window.DG_TEMPLATES, {"hidup-mati": "UEsDBBQAAAAIAAAAIQBYVIKfiAEAA
     return starts.map((s, k) => lines.slice(s, k + 1 < starts.length ? starts[k + 1] : lines.length).join('\n'));
   }
 
+  // buang sisa penanda "Bin/Binti", garis miring, titik, dan label dalam kurung dari nama ayah / ibu
+  function cleanFather(t) {
+    let x = String(t || '').replace(/\u2026/g, ' ').replace(/\.{2,}/g, ' ');
+    for (let k = 0; k < 3; k++) x = x.replace(/^\s*[\/:\-.]*\s*(bin|binti|bint|bn)\b\s*[\/:\-.]*\s*/i, '');
+    x = x.replace(/\s*\/\s*(bin|binti|bint)\b.*$/i, '');
+    return clean(x.replace(/^[\s\/:\-.]+/, '').replace(/[\s\/:\-.]+$/, ''));
+  }
+  // rapikan baris nama: buang titik-titik berlebih, bintang, garis bawah, dan spasi ganda
+  function normLine(t) {
+    return clean(String(t || '').replace(/\u2026/g, ' ').replace(/\.{2,}/g, ' ').replace(/[*_]/g, ' ').replace(/\s+/g, ' '));
+  }
+  // baca satu baris nama anak: nama, jenis kelamin (bin/binti atau kata putri/putra), dan nama ayah
   function parseChildLine(line) {
-    const l = clean(line.replace(/\.{2,}/g, ' ').replace(/^\s*\d+\s*[.)\-]\s*/, ''));
-    const m = l.match(/^(.+?)\s+(binti|bin|bint|bn)\b[\s:.]*(.+)$/i);
-    if (!m) return null;
-    return { name: clean(m[1]), gender: /^binti?$|^bint$/i.test(m[2]) ? 'P' : 'L', father: clean(m[3]) };
+    let l = normLine(String(line || '').replace(/^\s*\d+\s*[.)\-]\s*/, ''));
+    let gender = '';
+    const gw = l.match(/\b(putri|puteri|perempuan|putra|laki-laki|laki)\b/i);
+    if (gw) { gender = /^(putri|puteri|perempuan)$/i.test(gw[1]) ? 'P' : 'L'; l = normLine(l.replace(gw[0], ' ')); }
+    const mk = [...l.matchAll(/\b(binti|bint|bin|bn)\b/gi)];
+    if (!mk.length && !gw) return null;
+    let name = l, father = '';
+    if (mk.length) {
+      const first = mk[0], last = mk[mk.length - 1];
+      name = l.slice(0, first.index);
+      father = l.slice(last.index + last[0].length);
+      if (!gender) gender = /^(binti|bint)$/i.test(first[1]) ? 'P' : 'L';
+    }
+    name = clean(name.replace(/^[\s\/:\-.,]+/, '').replace(/[\s\/:\-.,]+$/, ''));
+    if (!name) return null;
+    return { name, gender, father: cleanFather(father) };
   }
 
   function parseOrder(block, idx) {
@@ -448,7 +472,7 @@ Object.assign(window.DG_TEMPLATES, {"hidup-mati": "UEsDBBQAAAAIAAAAIQBYVIKfiAEAA
     if (!children.length) warnings.push('Nama anak tidak ditemukan.');
     // nama ibu
     let mother = ''; const mi = lines.findIndex(l => /nama\s*ibu/i.test(l));
-    if (mi >= 0) { mother = clean(lines[mi].replace(/^.*?nama\s*ibu\s*[:：\-]?/i, '')); if (!mother) { const nx = lines.slice(mi + 1).find(l => l.trim()); if (nx && !LABEL_RE.test(nx)) mother = clean(nx); } }
+    if (mi >= 0) { mother = clean(lines[mi].replace(/^.*?nama\s*ibu\s*(\([^)]*\))?\s*[:：\-]?/i, '')); if (!mother) { const nx = lines.slice(mi + 1).find(l => l.trim()); if (nx && !LABEL_RE.test(nx)) mother = clean(nx); } }
     mother = mother.replace(/^\d+\s*[.)\-]\s*/, '');
     // tanggal lahir
     const bd = [];
@@ -458,6 +482,16 @@ Object.assign(window.DG_TEMPLATES, {"hidup-mati": "UEsDBBQAAAAIAAAAIQBYVIKfiAEAA
     if (children.length > 1 && bd.length === 1) warnings.push('Hanya 1 tanggal lahir ditemukan untuk beberapa anak — periksa.');
     if (!eventIso) { const pick = lines.find(l => /hari|pesanan|sampai|acara/i.test(l) && findDates(l).length); if (pick) { const d = findDates(pick)[0]; eventIso = d.iso; eventRaw = d.raw; } }
     if (!eventIso) { const any = findDates(lines.filter(l => !/lahir/i.test(l)).join('\n')); if (any.length) { eventIso = any[0].iso; eventRaw = any[0].raw; } }
+    // tanggal acara tanpa tahun (mis. "Minggu,20 Desember"): pakai tahun kelahiran, atau tahun ini
+    if (!eventIso) {
+      const pk = lines.find(l => /hari|pesanan|sampai|acara|tanggal/i.test(l) && !/lahir/i.test(l) && /(\d{1,2})\s*([A-Za-z]{3,})/.test(l));
+      const mm = pk && pk.match(/(\d{1,2})\s*([A-Za-z]{3,})/);
+      if (mm && MONTHS[mm[2].toLowerCase()]) {
+        const yr = (bd[0] && bd[0].iso) ? +String(bd[0].iso).slice(0, 4) : new Date().getFullYear();
+        eventIso = yr + '-' + String(MONTHS[mm[2].toLowerCase()]).padStart(2, '0') + '-' + String(+mm[1]).padStart(2, '0');
+        eventRaw = mm[0];
+      }
+    }
     const khitan = /khitan|sunat|sunnat/i.test(block);
     const deceased = /\b(almarhum|almarhumah|almh|alm|mendiang|allahyarham|arwah|wafat|meninggal|haul)\b/i.test(block);
     const decGender = deceased ? (/\b(almarhumah|almh)\b/i.test(block) ? 'P' : /\balm(arhum)?\b/i.test(block) ? 'L' : '') : '';
